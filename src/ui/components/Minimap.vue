@@ -115,6 +115,13 @@ function drawRadar(): void {
       ctx.lineTo(x + 5.7, y);
       ctx.fill();
       ctx.fillRect(x - 3.6, y - 0.5, 7.2, 4.8);
+    } else if (lm.type === 'bathhouse') {
+      marker(x, y, 8.8, '#4be2d8');
+      ctx.fillStyle = '#0c151d';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 10px "Microsoft YaHei", sans-serif';
+      ctx.fillText('浴', x, y + 0.5);
     } else marker(x, y, 3.1, '#fff6db');
   }
   for (const v of vehicles) {

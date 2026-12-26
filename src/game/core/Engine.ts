@@ -5,7 +5,7 @@ import { ThirdPersonCamera } from '../camera/ThirdPersonCamera';
 import { GameAssets } from './AssetLoader';
 import { engineEvents, uiCommands } from './EventBus';
 import { InputManager } from './InputManager';
-import type { ControlMode, GameSnapshot, SaveData } from './types';
+import type { BathServiceKind, ControlMode, GameSnapshot, SaveData } from './types';
 import { PlayerController } from '../entities/PlayerController';
 import { VEHICLE_PRESETS, VehicleController } from '../entities/VehicleController';
 import { MissionSystem } from '../gameplay/MissionSystem';
@@ -13,6 +13,7 @@ import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { clearGameDb, loadGameFromDb, saveGameToDb } from '../save/SaveManager';
 import { buildHegangCity, type CityBuildResult } from '../world/CityBuilder';
 import { LANDMARKS, getDistrictName } from '../world/CityBlueprint';
+import { createPostPipeline, type PostPipeline } from '../world/PostProcessing';
 import { WeatherTimeSystem } from '../world/WeatherTime';
 
 const FIXED_DT = 1 / 60;
@@ -38,8 +39,9 @@ export class GameEngine {
   private paused = true;
   private hasSave = false;
   private needsRender = true;
-  private agencyOpen = false;
+  private modalOpen = false;
   private renderScale = 1.0;
+  private post: PostPipeline | null = null;
   private accumulator = 0;
   private lastTime = 0;
   private rafId = 0;
@@ -87,7 +89,7 @@ export class GameEngine {
       if (locked) {
         this.audio.unlock();
         this.paused = false;
-      } else if (exitedLock && !this.agencyOpen) {
+      } else if (exitedLock && !this.modalOpen) {
         this.paused = true;
       }
       this.emitSnapshot();
@@ -97,6 +99,8 @@ export class GameEngine {
       this.physics,
       Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight)
     );
+    this.post = createPostPipeline(this.renderer, this.scene, this.cameraCtrl.camera);
+    this.updateRendererSize();
 
     // 新世纪广场的步行起点与两辆可驾驶车辆。
     this.player = new PlayerController(this.physics, this.scene, this.assets, -11, -18);
@@ -145,6 +149,7 @@ export class GameEngine {
     const pos = this.player.getPosition(this.tmpFocusPos);
     this.cameraCtrl.reset(pos);
     this.weather.update(0, pos.x, pos.z);
+    this.city.updateEffects(0, pos.x, pos.z, this.weather.getNightFactor());
     for (const vehicle of this.vehicles) vehicle.syncVisual(this.weather.isNight());
     this.needsRender = true;
   }
@@ -155,7 +160,7 @@ export class GameEngine {
       uiCommands.on('requestPointerLock', () => {
         this.audio.unlock();
         this.paused = false;
-        this.agencyOpen = false;
+        this.modalOpen = false;
         this.input.requestPointerLock();
         this.emitSnapshot();
       }),
@@ -170,6 +175,8 @@ export class GameEngine {
       }),
       uiCommands.on('cycleTime', () => {
         this.weather.cyclePreset();
+        const pos = this.getFocusPosition(this.tmpFocusPos);
+        this.city.updateEffects(0, pos.x, pos.z, this.weather.getNightFactor());
         this.needsRender = true;
         for (const vehicle of this.vehicles) vehicle.syncVisual(this.weather.isNight());
         this.emitSnapshot();
@@ -198,6 +205,23 @@ export class GameEngine {
         }
         this.emitSnapshot();
       }),
+      uiCommands.on('startBathService', (kind) => {
+        this.beginBathService(kind);
+      }),
+      uiCommands.on('stopBathing', () => {
+        this.endBathing(true);
+      }),
+      uiCommands.on('startBathQuest', (questId) => {
+        const pos = this.getFocusPosition(this.tmpFocusPos);
+        const res = this.missions.startBathQuest(questId, pos.x, pos.z);
+        if (res.ok && this.missions.activeMission) {
+          this.audio.playChime('start');
+          this.pushToast(`已接取澡堂委托：${this.missions.activeMission.title}`, 'info');
+        } else {
+          this.pushToast(res.reason ?? '暂时无法接取该委托', 'warning');
+        }
+        this.emitSnapshot();
+      }),
       uiCommands.on('saveGame', () => {
         void this.saveNow().then((ok) => {
           this.pushToast(ok ? '已保存到本机' : '存档失败，请检查浏览器存储权限', ok ? 'success' : 'warning');
@@ -215,6 +239,12 @@ export class GameEngine {
           this.missions.money = 120;
           this.missions.completedMissions = 0;
           this.missions.ownedHouses = [];
+          this.missions.completedBathQuests = [];
+          this.missions.bathVip = false;
+          this.missions.bathBuff = { active: false, label: '', timeLeft: 0, rewardMultiplier: 1, speedMultiplier: 1 };
+          if (this.missions.bathingState?.active) {
+            this.endBathing(true);
+          }
           this.missions.cancelMission();
           if (this.mode === 'vehicle' && this.activeVehicle) {
             this.activeVehicle.setDriven(false);
@@ -258,8 +288,10 @@ export class GameEngine {
   private updateRendererSize(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * this.renderScale);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2) * this.renderScale;
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(w, h, false);
+    this.post?.setSize(w, h, pixelRatio);
     this.needsRender = true;
   }
 
@@ -267,6 +299,23 @@ export class GameEngine {
   private pushToast(text: string, tone: 'info' | 'success' | 'warning'): void {
     this.toastId += 1;
     engineEvents.emit('toast', { id: this.toastId, text, tone });
+  }
+
+  /** 触发当前帧渲染，带后处理泛光与调色管线。 */
+  private renderFrame(): void {
+    if (this.post && this.weather) {
+      const p = this.getFocusPosition(this.tmpFocusPos);
+      const insideBath = this.city?.bathhouse.isInside(p.x, p.z) ?? false;
+      const bathSteam = this.missions?.bathingState?.active ? 0.95 : insideBath ? 0.42 : 0;
+      this.post.update({
+        daylight: this.weather.getDaylight(),
+        isNight: this.weather.isNight(),
+        bathSteam,
+      });
+      this.post.render();
+    } else {
+      this.renderer.render(this.scene, this.cameraCtrl.camera);
+    }
   }
 
   /** 暂停保留最后一帧，仅在场景或窗口变化后重绘。 */
@@ -280,7 +329,7 @@ export class GameEngine {
     if (this.paused) {
       this.input.consumeMouseDelta();
       this.input.endFrame();
-      if (this.needsRender) this.renderer.render(this.scene, this.cameraCtrl.camera);
+      if (this.needsRender) this.renderFrame();
       this.needsRender = false;
       return;
     }
@@ -305,6 +354,8 @@ export class GameEngine {
     const mouse = this.input.consumeMouseDelta();
     this.cameraCtrl.applyMouseInput(mouse.dx, mouse.dy, mouse.wheel);
 
+    this.player.speedMultiplier = this.missions.bathBuff.active ? this.missions.bathBuff.speedMultiplier : 1.0;
+
     this.accumulator += frameDt;
     while (this.accumulator >= FIXED_DT) {
       this.stepPhysics(FIXED_DT);
@@ -313,7 +364,7 @@ export class GameEngine {
 
     const focusPos = this.getFocusPosition(this.tmpFocusPos);
     this.weather.update(frameDt, focusPos.x, focusPos.z);
-    this.city.updateEffects(frameDt);
+    this.city.updateEffects(frameDt, focusPos.x, focusPos.z, this.weather.getNightFactor());
 
     const isNight = this.weather.isNight();
     this.player.syncVisual(frameDt);
@@ -328,7 +379,8 @@ export class GameEngine {
       this.mode === 'vehicle',
       this.activeVehicle?.speedKmh ?? 0,
       this.activeVehicle?.chassisBody,
-      this.activeVehicle?.getForwardYaw()
+      this.activeVehicle?.getForwardYaw(),
+      this.player.isBathing
     );
 
     this.audio.updateEngine(
@@ -337,13 +389,21 @@ export class GameEngine {
       this.activeVehicle?.throttleNorm ?? 0
     );
 
-    // Update mission distance & completion
+    // Update mission distance, bathhouse timer & completion
     const mRes = this.missions.update(
       frameDt,
       focusPos.x,
       focusPos.z,
       this.activeVehicle?.speedKmh ?? 0
     );
+    if (mRes.bathFinished) {
+      this.endBathing(false, mRes.bathFinished.buffLabel);
+    }
+    if (mRes.stageAdvanced) {
+      this.audio.playChime('start');
+      this.pushToast(mRes.stageAdvanced, 'info');
+      this.emitSnapshot();
+    }
     if (mRes.completed) {
       this.audio.playChime('cash');
       this.pushToast(`送达「${mRes.completed.target}」！入账 ¥${mRes.completed.reward}`, 'success');
@@ -361,7 +421,7 @@ export class GameEngine {
     }
 
     this.input.endFrame();
-    this.renderer.render(this.scene, this.cameraCtrl.camera);
+    this.renderFrame();
 
     this.uiSyncAccum += frameDt;
     if (this.uiSyncAccum >= 0.1) {
@@ -396,6 +456,10 @@ export class GameEngine {
     }
 
     if (this.input.wasPressed('KeyE')) {
+      if (this.missions.bathingState?.active) {
+        this.endBathing(true);
+        return;
+      }
       if (this.mode === 'vehicle' && this.activeVehicle) {
         this.exitVehicle();
       } else {
@@ -407,12 +471,83 @@ export class GameEngine {
           if (this.missions.isNearAgency(p.x, p.z)) {
             this.input.exitPointerLock();
             this.paused = true;
-            this.agencyOpen = true;
+            this.modalOpen = true;
             engineEvents.emit('agencyModal', { open: true });
+          } else {
+            const bathZone = this.city.bathhouse.getActiveZone(p.x, p.z);
+            if (bathZone === 'pool') {
+              this.beginBathService('soak');
+            } else if (bathZone) {
+              this.input.exitPointerLock();
+              this.paused = true;
+              this.modalOpen = true;
+              engineEvents.emit('bathhouseModal', { open: true });
+            }
           }
         }
       }
     }
+  }
+
+  /** 启动池浴/搓澡/汗蒸，将角色安置至对应体验区。 */
+  private beginBathService(kind: BathServiceKind): void {
+    if (this.mode === 'vehicle' && this.activeVehicle) {
+      this.exitVehicle();
+    }
+    const res = this.missions.startBathService(kind);
+    if (!res.ok) {
+      this.pushToast(res.reason ?? '余额不足', 'warning');
+      this.emitSnapshot();
+      return;
+    }
+
+    const z = this.city.bathhouse.zones;
+    // Exact Y offsets so seated torso/shoulders/towel emerge above pool water (y=0.20), scrub lies flush on bed, sauna sits on bench
+    const seat =
+      kind === 'soak'
+        ? { x: z.poolSeat.x, y: z.poolWaterY - 0.52, z: z.poolSeat.z, yaw: Math.PI * 0.5 }
+        : kind === 'scrub'
+          ? { x: -27.8, y: z.scrub.y + 0.92, z: 32.0, yaw: 0 }
+          : { x: -16.25, y: z.sauna.y + 0.36, z: 47.8, yaw: -Math.PI * 0.5 };
+
+    this.player.setBathingState(true, seat, kind);
+    this.audio.setBathAmbient(true);
+    this.audio.playChime('bath');
+    this.pushToast(
+      `开始「${res.label}」${res.cost ? `(-¥${res.cost})` : '(股东免费)'}，按 [E] 可提前起身`,
+      'info'
+    );
+    this.emitSnapshot();
+  }
+
+  /** 结束泡澡并恢复步行控制。 */
+  private endBathing(early: boolean, finishedBuffLabel?: string): void {
+    const wasKind = this.missions.bathingState?.kind;
+    if (early) {
+      const res = this.missions.finishBathService(true);
+      if (res.finished && res.buffLabel) {
+        finishedBuffLabel = res.buffLabel;
+      }
+    }
+
+    const z = this.city.bathhouse.zones;
+    const exitSpot =
+      wasKind === 'soak'
+        ? { x: z.pool.x, y: z.pool.y + 0.88, z: z.pool.z }
+        : wasKind === 'scrub'
+          ? { x: z.scrub.x, y: z.scrub.y + 0.88, z: z.scrub.z + 1.2 }
+          : { x: z.sauna.x - 1.2, y: z.sauna.y + 0.88, z: z.sauna.z };
+
+    this.player.setBathingState(false, exitSpot);
+    this.audio.setBathAmbient(false);
+    if (finishedBuffLabel) {
+      this.audio.playChime('bath');
+      this.pushToast(`舒爽出浴！获得「${finishedBuffLabel}」加成`, 'success');
+      void this.saveNow();
+    } else if (early) {
+      this.pushToast('已提前离开浴池', 'info');
+    }
+    this.emitSnapshot();
   }
 
   /** 同一按键接单或取消，出租车决定任务类型。 */
@@ -513,6 +648,9 @@ export class GameEngine {
 
   /** 按可用交互的优先顺序生成提示。 */
   private computeInteractionPrompt(): string | null {
+    if (this.missions.bathingState?.active) {
+      return `正在${this.missions.bathingState.label} · 按 [E] 起身`;
+    }
     if (this.mode === 'vehicle') {
       return '按 [E] 下车 · [H] 鸣笛 · [R] 扶正车辆';
     }
@@ -524,17 +662,36 @@ export class GameEngine {
     if (this.missions.isNearAgency(p.x, p.z)) {
       return '按 [E] 咨询「鹤岗圆梦房产中介」买房';
     }
+    const bathZone = this.city.bathhouse.getActiveZone(p.x, p.z);
+    if (bathZone === 'pool') {
+      return this.missions.bathVip ? '按 [E] 下大池泡澡放松 (股东免费)' : '按 [E] 下大池泡澡放松 (¥18)';
+    }
+    if (bathZone === 'reception') {
+      return '按 [E] 打开「禧龙大众浴池」洗浴与委托面板';
+    }
+    if (bathZone === 'scrub') {
+      return '按 [E] 找张大爷搓澡 / 接取澡堂委托';
+    }
+    if (bathZone === 'sauna') {
+      return '按 [E] 体验松木汗蒸 / 查看浴池服务';
+    }
     return null;
   }
 
   /** 同步菜单、游戏画面与音效状态。 */
   private emitSnapshot(): void {
-    if (this.paused) this.audio.updateEngine(false, 0, 0);
+    if (this.paused) {
+      this.audio.updateEngine(false, 0, 0);
+      this.audio.setBathAmbient(false);
+    }
     const pos = this.getFocusPosition(this.tmpFocusPos);
     const headingYaw =
       this.mode === 'vehicle' && this.activeVehicle
         ? this.activeVehicle.getForwardYaw()
         : this.player.yaw;
+
+    const bathZone = this.mode === 'foot' ? this.city.bathhouse.getActiveZone(pos.x, pos.z) : null;
+    const bs = this.missions.bathingState;
 
     const snapshot: GameSnapshot = {
       ready: true,
@@ -558,6 +715,14 @@ export class GameEngine {
       renderScale: this.renderScale,
       interactionPrompt: this.computeInteractionPrompt(),
       nearAgency: this.missions.isNearAgency(pos.x, pos.z),
+      nearBathhouseZone: bathZone,
+      isBathing: Boolean(bs?.active),
+      bathLabel: bs?.label ?? '',
+      bathProgress: bs && bs.duration > 0 ? Math.min(1, bs.elapsed / bs.duration) : 0,
+      bathBuff: this.missions.bathBuff.active ? { ...this.missions.bathBuff } : null,
+      bathVip: this.missions.bathVip,
+      completedBathQuests: this.missions.completedBathQuests.length,
+      bathQuests: this.missions.getBathQuestsSummary(),
       mission: this.missions.activeMission ? { ...this.missions.activeMission } : null,
       vehicles: this.vehicles.map((v) => {
         const vp = v.getPosition();
@@ -582,6 +747,8 @@ export class GameEngine {
       money: this.missions.money,
       completedMissions: this.missions.completedMissions,
       ownedHouses: [...this.missions.ownedHouses],
+      completedBathQuests: [...this.missions.completedBathQuests],
+      bathVip: this.missions.bathVip,
       timeOfDayHours: this.weather.timeHours,
       playerPos: { x: pos.x, y: Math.max(1.1, pos.y), z: pos.z },
       vehiclePos: this.vehicles.map((v) => {
@@ -601,10 +768,9 @@ export class GameEngine {
     this.missions.money = data.money;
     this.missions.completedMissions = data.completedMissions;
     this.missions.ownedHouses = data.ownedHouses ?? [];
+    this.missions.completedBathQuests = data.completedBathQuests ?? [];
+    this.missions.bathVip = Boolean(data.bathVip);
     this.weather.timeHours = data.timeOfDayHours ?? 15.5;
-    if (data.playerPos) {
-      this.player.setActive(true, data.playerPos);
-    }
     if (data.vehiclePos) {
       for (const vp of data.vehiclePos) {
         const v = this.vehicles.find((item) => item.id === vp.id);
@@ -615,6 +781,18 @@ export class GameEngine {
           v.chassisBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
         }
       }
+    }
+    if (data.playerPos) {
+      const safePos = { ...data.playerPos };
+      // Prevent restoring inside a parked vehicle collider (e.g., if saved mid-drive)
+      for (const v of this.vehicles) {
+        const vp = v.chassisBody.translation();
+        if (Math.hypot(safePos.x - vp.x, safePos.z - vp.z) < 2.8) {
+          safePos.x = vp.x - 2.9;
+          safePos.y = Math.max(1.05, safePos.y);
+        }
+      }
+      this.player.setActive(true, safePos);
     }
   }
 
@@ -631,6 +809,7 @@ export class GameEngine {
     this.missions?.dispose();
     this.weather?.dispose();
     this.city?.dispose();
+    this.post?.dispose();
     this.audio.dispose();
     this.physics?.dispose();
     this.renderer.dispose();

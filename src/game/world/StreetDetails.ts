@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BuildingDef } from '../core/types';
+import type { BuildingDef, BuildingModelKey } from '../core/types';
 import { ROAD_COORDS } from './CityBlueprint';
 
 type Track = <T extends { dispose: () => void }>(item: T) => T;
@@ -12,96 +12,300 @@ const shopNames = [
 ];
 const paints = ['#a23022', '#246059', '#164879', '#87301f'];
 
-/** 每组三家店共用一张贴图，门窗、遮阳篷、货架和招牌均在建城时绘制。 */
-function makeShops(index: number, track: Track): THREE.MeshStandardMaterial {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1536;
-  canvas.height = 320;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#6f6b62';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  for (let shop = 0; shop < 3; shop++) {
-    ctx.save();
-    ctx.translate(shop * 512, 0);
-    const color = paints[(shop + index) % paints.length];
-    const glass = ctx.createLinearGradient(0, 90, 0, 320);
-    glass.addColorStop(0, '#16222b');
-    glass.addColorStop(.36, '#65727a');
-    glass.addColorStop(.72, '#23333e');
-    glass.addColorStop(1, '#0d1622');
-    ctx.fillStyle = glass;
-    ctx.fillRect(14, 86, 484, 216);
-    for (let i = 0; i < 3; i++) {
-      const y = 173 + i * 36;
-      for (let k = 0; k < 23; k++) {
-        if (k > 7 && k < 15) continue;
-        const h = 10 + (k * 5 + shop * 7 + i) % 17;
-        ctx.fillStyle = ['#d48450', '#d0baa0', '#4a7c91', '#a38652'][(i * 7 + k) % 4];
-        ctx.fillRect(29 + k * 19, y - h, 14, h);
-      }
-      ctx.fillStyle = '#161d22';
-      ctx.fillRect(18, y, 471, 6);
-    }
-    ctx.fillStyle = '#26333b';
-    ctx.fillRect(187, 111, 138, 209);
-    ctx.fillStyle = glass;
-    ctx.fillRect(197, 135, 118, 168);
-    ctx.fillStyle = '#b2a897';
-    for (const x of [12, 99, 184, 253, 321, 407, 492]) ctx.fillRect(x, 94, 6, 209);
-    ctx.fillRect(16, 134, 480, 5);
-    ctx.fillStyle = '#fde5aa';
-    ctx.fillRect(233, 206, 5, 38);
-    ctx.fillRect(269, 206, 5, 38);
-    ctx.fillStyle = '#1a2127';
-    ctx.fillRect(3, 4, 506, 104);
-    ctx.fillStyle = color;
-    ctx.fillRect(6, 7, 500, 90);
-    ctx.strokeStyle = '#e4b777';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(12, 12, 488, 78);
-    ctx.fillStyle = '#fff0c9';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'bold 58px "Microsoft YaHei", sans-serif';
-    ctx.fillText(shopNames[index][shop], 256, 52);
-    if (shop !== 1) {
-      for (let j = 0; j < 18; j++) {
-        ctx.fillStyle = j % 2 === 0 ? '#f5d99f' : color;
-        ctx.fillRect(13 + 27 * j, 100, 27, 23);
-      }
-    }
-    ctx.restore();
-  }
-  const map = track(new THREE.CanvasTexture(canvas));
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 8;
-  return track(new THREE.MeshStandardMaterial({
-    map, emissiveMap: map, emissive: 0xffe2bd, roughness: 0.61,
-  }));
+/** Measured local ground-floor wall Z offsets so recessed 3D shopfronts sit flush on real geometry. */
+const GROUND_WALL_Z: Record<Exclude<BuildingModelKey, 'bld_hg_heating'>, { front?: number; back: number }> = {
+  bld_hg_bank: { front: 6.82, back: -7.18 },
+  bld_hg_hospital: { back: -6.63 },
+  bld_hg_blue_hotel: { back: -6.78 },
+  bld_hg_curtain: { back: -6.42 },
+  bld_hg_cupola: { back: -6.38 },
+  bld_hg_shop_row: { back: -6.3 },
+  bld_hg_old_brick: { back: -6.78 },
+};
+
+interface ShopTextureBundle {
+  displayMat: THREE.MeshStandardMaterial;
+  fasciaMat: THREE.MeshStandardMaterial;
+  awningMat: THREE.MeshStandardMaterial;
 }
 
-/** 只装饰面向街道的空白背墙和银行底层，保留原有正门、商铺和医院立面。 */
+/** Creates recessed shop display, illuminated fascia signboard, and striped awning textures for a 3-bay strip. */
+function makeShopBundle(index: number, track: Track): ShopTextureBundle {
+  const dispCanvas = document.createElement('canvas');
+  dispCanvas.width = 1536;
+  dispCanvas.height = 240;
+  const dCtx = dispCanvas.getContext('2d')!;
+  dCtx.fillStyle = '#252a30';
+  dCtx.fillRect(0, 0, dispCanvas.width, dispCanvas.height);
+
+  const signCanvas = document.createElement('canvas');
+  signCanvas.width = 1536;
+  signCanvas.height = 128;
+  const sCtx = signCanvas.getContext('2d')!;
+  sCtx.fillStyle = '#181e24';
+  sCtx.fillRect(0, 0, signCanvas.width, signCanvas.height);
+
+  const awnCanvas = document.createElement('canvas');
+  awnCanvas.width = 768;
+  awnCanvas.height = 64;
+  const aCtx = awnCanvas.getContext('2d')!;
+
+  for (let shop = 0; shop < 3; shop++) {
+    const color = paints[(shop + index) % paints.length];
+
+    // 1. Recessed warm interior display window & shelves
+    dCtx.save();
+    dCtx.translate(shop * 512, 0);
+    const interior = dCtx.createLinearGradient(0, 0, 0, 240);
+    interior.addColorStop(0, '#131d25');
+    interior.addColorStop(0.45, '#3b3730');
+    interior.addColorStop(0.82, '#5a432b');
+    interior.addColorStop(1, '#12171d');
+    dCtx.fillStyle = interior;
+    dCtx.fillRect(14, 10, 484, 222);
+
+    // Warm ceiling glow strip
+    dCtx.fillStyle = 'rgba(255, 220, 152, 0.36)';
+    dCtx.fillRect(22, 16, 468, 22);
+
+    // Merchandise shelves & stacked items
+    for (let i = 0; i < 3; i++) {
+      const y = 92 + i * 42;
+      for (let k = 0; k < 23; k++) {
+        if (k > 7 && k < 15) continue;
+        const h = 12 + ((k * 5 + shop * 7 + i) % 18);
+        dCtx.fillStyle = ['#d48450', '#d0baa0', '#4a7c91', '#a38652'][(i * 7 + k) % 4];
+        dCtx.fillRect(28 + k * 19, y - h, 14, h);
+      }
+      dCtx.fillStyle = '#151b20';
+      dCtx.fillRect(18, y, 474, 6);
+    }
+
+    // Center entrance glass door with warm handle pulls
+    dCtx.fillStyle = '#202b33';
+    dCtx.fillRect(187, 26, 138, 210);
+    dCtx.fillStyle = '#192a36';
+    dCtx.fillRect(197, 38, 118, 188);
+    dCtx.fillStyle = '#fde5aa';
+    dCtx.fillRect(233, 128, 5, 38);
+    dCtx.fillRect(269, 128, 5, 38);
+    dCtx.restore();
+
+    // 2. Crisp Chinese fascia signboard
+    sCtx.save();
+    sCtx.translate(shop * 512, 0);
+    sCtx.fillStyle = color;
+    sCtx.fillRect(6, 6, 500, 116);
+    sCtx.strokeStyle = '#e6ba78';
+    sCtx.lineWidth = 3;
+    sCtx.strokeRect(12, 12, 488, 104);
+    sCtx.fillStyle = '#fff2ce';
+    sCtx.textAlign = 'center';
+    sCtx.textBaseline = 'middle';
+    sCtx.font = 'bold 54px "Microsoft YaHei", sans-serif';
+    sCtx.fillText(shopNames[index][shop], 256, 65);
+    sCtx.restore();
+
+    // 3. Striped awning pattern per shop bay
+    aCtx.save();
+    aCtx.translate(shop * 256, 0);
+    for (let j = 0; j < 10; j++) {
+      aCtx.fillStyle = j % 2 === 0 ? '#efe3c6' : color;
+      aCtx.fillRect(j * 25.6, 0, 26, 64);
+    }
+    aCtx.restore();
+  }
+
+  const dispMap = track(new THREE.CanvasTexture(dispCanvas));
+  dispMap.colorSpace = THREE.SRGBColorSpace;
+  dispMap.anisotropy = 8;
+
+  const signMap = track(new THREE.CanvasTexture(signCanvas));
+  signMap.colorSpace = THREE.SRGBColorSpace;
+  signMap.anisotropy = 8;
+
+  const awnMap = track(new THREE.CanvasTexture(awnCanvas));
+  awnMap.colorSpace = THREE.SRGBColorSpace;
+  awnMap.anisotropy = 4;
+
+  return {
+    displayMat: track(
+      new THREE.MeshStandardMaterial({
+        map: dispMap,
+        emissiveMap: dispMap,
+        emissive: 0xffd59c,
+        emissiveIntensity: 0.16,
+        roughness: 0.58,
+      })
+    ),
+    fasciaMat: track(
+      new THREE.MeshStandardMaterial({
+        map: signMap,
+        emissiveMap: signMap,
+        emissive: 0xffe2bd,
+        emissiveIntensity: 0.2,
+        roughness: 0.42,
+      })
+    ),
+    awningMat: track(
+      new THREE.MeshStandardMaterial({
+        map: awnMap,
+        roughness: 0.82,
+        metalness: 0.02,
+      })
+    ),
+  };
+}
+
+/** Verifies whether a building face looks cleanly onto a nearby avenue without crossing courtyards or intersections. */
+function facesAvenueCleanly(b: BuildingDef, faceSign: 1 | -1, wallLocalZ: number): boolean {
+  const dirX = Math.sin(b.rotY) * faceSign;
+  const dirZ = Math.cos(b.rotY) * faceSign;
+  const faceX = b.x + dirX * Math.abs(wallLocalZ);
+  const faceZ = b.z + dirZ * Math.abs(wallLocalZ);
+
+  if (Math.abs(dirX) > 0.7) {
+    if (ROAD_COORDS.some((rz) => Math.abs(b.z - rz) < 10.5)) return false;
+    return ROAD_COORDS.some((rx) => {
+      const delta = rx - faceX;
+      return Math.sign(delta) === Math.sign(dirX) && Math.abs(delta) >= 7.5 && Math.abs(delta) <= 24;
+    });
+  }
+
+  if (Math.abs(dirZ) > 0.7) {
+    if (ROAD_COORDS.some((rx) => Math.abs(b.x - rx) < 10.5)) return false;
+    return ROAD_COORDS.some((rz) => {
+      const delta = rz - faceZ;
+      return Math.sign(delta) === Math.sign(dirZ) && Math.abs(delta) >= 7.5 && Math.abs(delta) <= 24;
+    });
+  }
+
+  return false;
+}
+
+/**
+ * Mounts recessed 3D avenue storefronts (backdrop, mullions, reflective glass, fascia beam,
+ * and projecting striped awnings) only onto clean street-facing facades with no landmark signText.
+ */
 export function createStorefronts(track: Track, signs: THREE.MeshStandardMaterial[]) {
-  const materials = shopNames.map((_, i) => makeShops(i, track));
-  const plane = track(new THREE.PlaneGeometry(1, 1));
-  signs.push(...materials);
+  const bundles = shopNames.map((_, i) => makeShopBundle(i, track));
+  bundles.forEach((bundle) => {
+    signs.push(bundle.displayMat, bundle.fasciaMat);
+  });
+
+  const unitBox = track(new THREE.BoxGeometry(1, 1, 1));
+  const unitPlane = track(new THREE.PlaneGeometry(1, 1));
+  const steelFrameMat = track(new THREE.MeshStandardMaterial({ color: 0x262d35, roughness: 0.45, metalness: 0.55 }));
+  const kickplateMat = track(new THREE.MeshStandardMaterial({ color: 0x3b4046, roughness: 0.78, metalness: 0.12 }));
+  const backingMat = track(new THREE.MeshStandardMaterial({ color: 0x151a20, roughness: 0.85 }));
+  const glassSheenMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xaad2ea,
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.08,
+      metalness: 0.45,
+      envMapIntensity: 1.45,
+    })
+  );
+
   let index = 0;
 
-  /** 从建筑局部朝向计算后墙位置，不跨越建筑轮廓。 */
-  return (block: THREE.Group, b: BuildingDef, width: number, depth: number): void => {
-    if (b.model === 'bld_hg_heating') return;
-    const bank = b.model === 'bld_hg_bank';
-    const rearDistance = Math.min(...ROAD_COORDS.map((c) =>
-      Math.abs((Math.abs(Math.sin(b.rotY)) > .5 ? b.x : b.z) - c)
-    ));
-    if (!bank && rearDistance > 32) return;
-    const facade = new THREE.Mesh(plane, materials[index++ % materials.length]);
-    const h = bank ? 3.7 : b.model === 'bld_hg_old_brick' ? 3.2 : 4.1;
-    facade.position.set(0, h * 0.5, (bank ? 1 : -1) * (depth / 2 + .035));
-    facade.scale.set(width * .965, h, 1);
-    facade.rotation.y = bank ? 0 : Math.PI;
-    facade.receiveShadow = true;
-    block.add(facade);
+  return (block: THREE.Group, b: BuildingDef, width: number, _depth: number): void => {
+    if (b.signText || b.model === 'bld_hg_heating') return;
+    if (b.id === 'b-lm-lm-apt3' || b.id === 'b-lm-comp-lm-apt3' || b.id === 'b-hg-red-window-front') return;
+
+    const wallInfo = GROUND_WALL_Z[b.model];
+    let faceSign: 1 | -1 = -1;
+    let wallZ = wallInfo.back;
+
+    if (b.model === 'bld_hg_bank' && wallInfo.front !== undefined && facesAvenueCleanly(b, 1, wallInfo.front)) {
+      faceSign = 1;
+      wallZ = wallInfo.front;
+    } else if (!facesAvenueCleanly(b, -1, wallInfo.back)) {
+      return;
+    }
+
+    const bundle = bundles[index++ % bundles.length];
+    const shopW = width * 0.94;
+    const h = b.model === 'bld_hg_bank' ? 3.65 : b.model === 'bld_hg_old_brick' ? 3.25 : 3.9;
+    const displayH = h - 0.98;
+    const displayCenterY = 0.22 + (displayH - 0.22) * 0.5;
+
+    const frontGroup = new THREE.Group();
+    frontGroup.position.set(0, 0, wallZ);
+    if (faceSign < 0) frontGroup.rotation.y = Math.PI;
+
+    // 1. Dark recessed interior housing seated into the wall
+    const backing = new THREE.Mesh(unitBox, backingMat);
+    backing.scale.set(shopW, h - 0.06, 0.26);
+    backing.position.set(0, h * 0.5, -0.05);
+
+    const display = new THREE.Mesh(unitPlane, bundle.displayMat);
+    display.scale.set(shopW - 0.2, displayH - 0.22, 1);
+    display.position.set(0, displayCenterY, 0.085);
+    display.receiveShadow = true;
+
+    // 2. Reflective outer shopfront glazing
+    const sheen = new THREE.Mesh(unitPlane, glassSheenMat);
+    sheen.scale.set(shopW - 0.2, displayH - 0.22, 1);
+    sheen.position.set(0, displayCenterY, 0.11);
+
+    // 3. Base kickplate, transom bar, and vertical steel mullions
+    const kickplate = new THREE.Mesh(unitBox, kickplateMat);
+    kickplate.scale.set(shopW, 0.22, 0.18);
+    kickplate.position.set(0, 0.11, 0.09);
+
+    const transom = new THREE.Mesh(unitBox, steelFrameMat);
+    transom.scale.set(shopW, 0.1, 0.18);
+    transom.position.set(0, displayH, 0.09);
+
+    frontGroup.add(backing, display, sheen, kickplate, transom);
+
+    for (const mx of [-0.49, -0.165, 0.165, 0.49]) {
+      const mullion = new THREE.Mesh(unitBox, steelFrameMat);
+      mullion.scale.set(0.11, displayH, 0.18);
+      mullion.position.set(mx * shopW, displayH * 0.5, 0.09);
+      frontGroup.add(mullion);
+    }
+
+    // 4. Projecting steel fascia beam + illuminated signboard
+    const fasciaY = h - 0.44;
+    const fasciaBeam = new THREE.Mesh(unitBox, steelFrameMat);
+    fasciaBeam.scale.set(shopW + 0.12, 0.88, 0.26);
+    fasciaBeam.position.set(0, fasciaY, 0.15);
+    fasciaBeam.castShadow = true;
+
+    const fasciaSign = new THREE.Mesh(unitPlane, bundle.fasciaMat);
+    fasciaSign.scale.set(shopW - 0.06, 0.78, 1);
+    fasciaSign.position.set(0, fasciaY, 0.285);
+    frontGroup.add(fasciaBeam, fasciaSign);
+
+    // 5. Projecting 3D sloped striped awning + front valance + steel support brackets
+    const awningW = shopW * 0.94;
+    const awning = new THREE.Mesh(unitBox, bundle.awningMat);
+    awning.scale.set(awningW, 0.07, 0.82);
+    awning.position.set(0, displayH - 0.08, 0.46);
+    awning.rotation.x = 0.36;
+    awning.castShadow = true;
+    awning.receiveShadow = true;
+
+    const valance = new THREE.Mesh(unitBox, bundle.awningMat);
+    valance.scale.set(awningW, 0.15, 0.045);
+    valance.position.set(0, displayH - 0.28, 0.83);
+    valance.castShadow = true;
+
+    frontGroup.add(awning, valance);
+
+    for (const sx of [-0.42, 0.42]) {
+      const strut = new THREE.Mesh(unitBox, steelFrameMat);
+      strut.scale.set(0.05, 0.05, 0.68);
+      strut.position.set(sx * shopW, displayH - 0.24, 0.44);
+      strut.rotation.x = -0.22;
+      frontGroup.add(strut);
+    }
+
+    block.add(frontGroup);
   };
 }
 

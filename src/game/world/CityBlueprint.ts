@@ -65,13 +65,13 @@ export const LANDMARKS: LandmarkDef[] = [
   },
   {
     id: 'lm-bath',
-    name: '禧龙舒适型宾馆 · 浴池',
+    name: '禧龙大众浴池 · 洗浴汗蒸',
     type: 'bathhouse',
-    x: -28,
+    x: -27,
     z: 40,
-    pickupX: -12,
+    pickupX: -11.5,
     pickupZ: 40,
-    signText: '禧龙宾馆 · 休闲浴池',
+    signText: '禧龙大众浴池 · 洗浴汗蒸',
     signColor: '#13428f',
     district: '工交路 · 比优特时代广场',
   },
@@ -186,6 +186,18 @@ export function generateCityBuildings(): BuildingDef[] {
     const bz = Math.round((lm.z - 40) / 80) * 80 + 40;
     landmarkBlocks.add(`${bx},${bz}`);
 
+    // The custom 3D BathhouseComplex occupies block (-40, 40)'s main frontage; only keep a rear apartment block on the far west side.
+    if (lm.type === 'bathhouse') {
+      buildings.push({
+        id: 'b-lm-back-bath-west',
+        model: 'bld_hg_old_brick',
+        x: -56,
+        z: 40,
+        rotY: -Math.PI / 2,
+      });
+      continue;
+    }
+
     const facingWest = lm.pickupX < lm.x;
     const rotY = facingWest ? -Math.PI / 2 : Math.PI / 2;
 
@@ -193,7 +205,6 @@ export function generateCityBuildings(): BuildingDef[] {
     if (lm.type === 'heating') model = 'bld_hg_heating';
     else if (lm.type === 'agency') model = 'bld_hg_curtain';
     else if (lm.type === 'bbq') model = 'bld_hg_shop_row';
-    else if (lm.type === 'bathhouse') model = 'bld_hg_blue_hotel';
     else if (lm.type === 'store') model = 'bld_hg_bank';
     else if (lm.type === 'station') model = 'bld_hg_cupola';
     else if (lm.id === 'lm-apt3') model = 'bld_hg_hospital';
@@ -254,6 +265,17 @@ export function generateCityBuildings(): BuildingDef[] {
       });
     }
   }
+
+  // Reserve blocks occupied by custom high-detail architectural blocks (CornerBlock at 40,120 & HealthBlock at -120,40)
+  landmarkBlocks.add('40,120');
+  landmarkBlocks.add('-120,40');
+  buildings.push({
+    id: 'b-health-rear',
+    model: 'bld_hg_old_brick',
+    x: -120,
+    z: 58,
+    rotY: 0,
+  });
 
   // Interior 60x60m city blocks: 3 real Hegang street-wall buildings forming continuous avenues
   for (const cx of blockCenters) {

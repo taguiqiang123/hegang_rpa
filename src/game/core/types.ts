@@ -73,9 +73,32 @@ export interface HouseOffer {
   desc: string;
 }
 
+export type BathServiceKind = 'soak' | 'scrub' | 'sauna';
+
+export type BathZoneKind = 'reception' | 'pool' | 'scrub' | 'sauna';
+
+export interface BathBuffSnapshot {
+  active: boolean;
+  label: string;
+  timeLeft: number;
+  rewardMultiplier: number;
+  speedMultiplier: number;
+}
+
+export interface BathQuestSummary {
+  id: string;
+  title: string;
+  giver: string;
+  desc: string;
+  reward: number;
+  bonusText: string;
+  completed: boolean;
+  active: boolean;
+}
+
 export interface ActiveMissionSnapshot {
   id: string;
-  kind: 'delivery' | 'taxi';
+  kind: 'delivery' | 'taxi' | 'bath_quest';
   title: string;
   targetName: string;
   targetX: number;
@@ -84,6 +107,8 @@ export interface ActiveMissionSnapshot {
   timeLeft: number;
   totalTime: number;
   distance: number;
+  questId?: string;
+  stage?: 'pickup' | 'return';
 }
 
 export interface VehicleMarker {
@@ -123,6 +148,14 @@ export interface GameSnapshot {
   renderScale: number;
   interactionPrompt: string | null;
   nearAgency: boolean;
+  nearBathhouseZone: BathZoneKind | null;
+  isBathing: boolean;
+  bathLabel: string;
+  bathProgress: number;
+  bathBuff: BathBuffSnapshot | null;
+  bathVip: boolean;
+  completedBathQuests: number;
+  bathQuests: BathQuestSummary[];
   mission: ActiveMissionSnapshot | null;
   vehicles: VehicleMarker[];
   landmarks: LandmarkDef[];
@@ -133,6 +166,8 @@ export interface SaveData {
   money: number;
   completedMissions: number;
   ownedHouses: string[];
+  completedBathQuests?: string[];
+  bathVip?: boolean;
   timeOfDayHours: number;
   playerPos: { x: number; y: number; z: number };
   vehiclePos: Array<{ id: string; x: number; y: number; z: number; qx: number; qy: number; qz: number; qw: number }>;

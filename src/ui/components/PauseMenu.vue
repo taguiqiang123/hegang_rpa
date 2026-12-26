@@ -54,6 +54,7 @@ import { formatClock, isNight } from '../display';
 const props = defineProps<{
   snapshot: GameSnapshot;
   agencyOpen: boolean;
+  bathhouseOpen: boolean;
   progress: number;
   loadingError: boolean;
 }>();
@@ -66,7 +67,7 @@ const items = [
 const panel = ref<typeof items[number]['key'] | null>(null);
 const choices = ref<HTMLElement>();
 const started = ref(false);
-const visible = computed(() => !props.snapshot.ready || (props.snapshot.paused && !props.agencyOpen));
+const visible = computed(() => !props.snapshot.ready || (props.snapshot.paused && !props.agencyOpen && !props.bathhouseOpen));
 const canFullscreen = document.fullscreenEnabled;
 const fullscreen = ref(Boolean(document.fullscreenElement));
 

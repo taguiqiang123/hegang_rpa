@@ -29,6 +29,8 @@ export class WeatherTimeSystem {
   private currentEnvTarget: THREE.WebGLRenderTarget | null = null;
   private lastEnvUpdateHours = -999;
   private sunVec = new THREE.Vector3();
+  private lastDaylight = 0.7;
+  private lastDt = 0.016;
 
   /** 反射场景只含天空，复用材质和几何体，避免生成一份额外的云图。 */
   constructor(
@@ -42,10 +44,10 @@ export class WeatherTimeSystem {
     this.sunLight.castShadow = true;
     const shadow = this.sunLight.shadow;
     shadow.mapSize.set(2048, 2048);
-    Object.assign(shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, near: 2, far: 190 });
+    Object.assign(shadow.camera, { left: -54, right: 54, top: 54, bottom: -54, near: 2, far: 190 });
     shadow.camera.updateProjectionMatrix();
-    shadow.bias = -0.00016;
-    shadow.normalBias = 0.022;
+    shadow.bias = -0.0001;
+    shadow.normalBias = 0.012;
     this.scene.fog = this.fog;
     this.applyLighting(0, 0);
   }
@@ -73,8 +75,18 @@ export class WeatherTimeSystem {
     return this.timeHours < 6.5 || this.timeHours >= 18.2;
   }
 
+  /** 返回当前日光强度 (0 夜晚 ~ 1 正午) 及夜晚因子。 */
+  getDaylight(): number {
+    return this.lastDaylight;
+  }
+
+  getNightFactor(): number {
+    return 1 - this.lastDaylight;
+  }
+
   /** 每 520 秒走完一天，影子跟随玩家移动。 */
   update(dt: number, focusX: number, focusZ: number): void {
+    this.lastDt = dt;
     if (this.autoAdvance) this.timeHours = (this.timeHours + dt * (24 / 520)) % 24;
     this.applyLighting(focusX, focusZ);
   }
@@ -117,11 +129,15 @@ export class WeatherTimeSystem {
       this.scene.environment = this.currentEnvTarget.texture;
       old?.dispose();
     }
-    this.scene.environmentIntensity = 0.38 + daylight * 0.18;
+    this.lastDaylight = daylight;
+    this.scene.environmentIntensity = 0.42 + daylight * 0.22;
     const night = 1 - daylight;
-    this.nightControls.lampGlow.opacity = night * .34;
+    this.nightControls.lampGlow.opacity = night * 0.36;
     this.nightControls.lampBulbMat.emissiveIntensity = 0.1 + night * 4.2;
-    for (const mat of this.nightControls.signMats) mat.emissiveIntensity = 0.16 + night * 1.6;
+    for (const mat of this.nightControls.signMats) mat.emissiveIntensity = 0.18 + night * 1.65;
+    for (const wmat of this.nightControls.nightWindowMats) wmat.emissiveIntensity = 0.05 + night * 1.45;
+    this.nightControls.updateWetness(night);
+    this.nightControls.horizon.update(this.lastDt, daylight, this.fog.color, this.sunVec);
   }
 
   /** 在预分配颜色上插值，避免逐帧为每个光源创建颜色实例。 */

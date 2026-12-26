@@ -27,6 +27,14 @@ export const useGameStore = defineStore('game', () => {
     renderScale: 1.0,
     interactionPrompt: null,
     nearAgency: false,
+    nearBathhouseZone: null,
+    isBathing: false,
+    bathLabel: '',
+    bathProgress: 0,
+    bathBuff: null,
+    bathVip: false,
+    completedBathQuests: 0,
+    bathQuests: [],
     mission: null,
     vehicles: [],
     landmarks: LANDMARKS,
@@ -35,6 +43,7 @@ export const useGameStore = defineStore('game', () => {
 
   const toasts = ref<ToastMessage[]>([]);
   const agencyOpen = ref(false);
+  const bathhouseOpen = ref(false);
   let initialized = false;
 
   /** 只订阅一次引擎事件，避免重复渲染提示。 */
@@ -47,6 +56,10 @@ export const useGameStore = defineStore('game', () => {
     });
 
     engineEvents.on('toast', (msg) => {
+      // 同类时段切换等提示替换旧条，避免连按时刷屏堆积。
+      if (msg.text.startsWith('时段切换：')) {
+        toasts.value = toasts.value.filter((t) => !t.text.startsWith('时段切换：'));
+      }
       toasts.value.push(msg);
       if (toasts.value.length > 4) {
         toasts.value.shift();
@@ -59,6 +72,10 @@ export const useGameStore = defineStore('game', () => {
     engineEvents.on('agencyModal', ({ open }) => {
       agencyOpen.value = open;
     });
+
+    engineEvents.on('bathhouseModal', ({ open }) => {
+      bathhouseOpen.value = open;
+    });
   }
 
   /** 从中介返回后恢复游戏和鼠标控制。 */
@@ -67,11 +84,19 @@ export const useGameStore = defineStore('game', () => {
     uiCommands.emit('requestPointerLock', undefined);
   }
 
+  /** 从浴池面板返回后恢复游戏和鼠标控制。 */
+  function closeBathhouse(): void {
+    bathhouseOpen.value = false;
+    uiCommands.emit('requestPointerLock', undefined);
+  }
+
   return {
     snapshot,
     toasts,
     agencyOpen,
+    bathhouseOpen,
     initBridge,
     closeAgency,
+    closeBathhouse,
   };
 });

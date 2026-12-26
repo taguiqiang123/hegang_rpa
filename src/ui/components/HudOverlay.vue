@@ -3,8 +3,8 @@
     <aside class="orders">
       <div v-if="snapshot.mission" class="order active">
         <div class="line">
-          <GameIcon :name="snapshot.mission.kind === 'taxi' ? 'car' : 'box'" :size="20" />
-          {{ snapshot.mission.kind === 'taxi' ? '出租车载客' : '加急外卖' }}
+          <GameIcon :name="snapshot.mission.kind === 'taxi' ? 'car' : snapshot.mission.kind === 'bath_quest' ? 'bath' : 'box'" :size="20" />
+          {{ snapshot.mission.kind === 'taxi' ? '出租车载客' : snapshot.mission.kind === 'bath_quest' ? '澡堂委托' : '加急外卖' }}
           <span class="cancel"><kbd>F</kbd> 取消</span>
         </div>
         <strong>{{ snapshot.mission.targetName }}</strong>
@@ -21,6 +21,14 @@
         <GameIcon :name="isTaxi ? 'car' : 'box'" />
         {{ isTaxi ? '出租车载客' : '外卖配送' }}
         <span class="take"><kbd>F</kbd> 接单</span>
+      </div>
+      <div v-if="snapshot.isBathing" class="order active bath-progress">
+        <div class="line">
+          <GameIcon name="bath" :size="20" />
+          {{ snapshot.bathLabel || '正在泡澡舒缓' }}
+          <span class="cancel"><kbd>E</kbd> 起身</span>
+        </div>
+        <progress :value="snapshot.bathProgress" :max="1"></progress>
       </div>
       <div class="toasts" role="status">
         <div v-for="t in toasts" :key="t.id" class="toast">
@@ -49,6 +57,11 @@
         </template>
         <span v-else>房产 {{ snapshot.ownedHouses.length }} 套</span>
         <span class="done">完成 {{ snapshot.completedMissions }} 单</span>
+      </div>
+      <div v-if="snapshot.bathBuff?.active" class="line buff-pill">
+        <GameIcon name="flame" :size="15" />
+        {{ snapshot.bathBuff.label }} · 收益×{{ snapshot.bathBuff.rewardMultiplier.toFixed(2) }}
+        <b>{{ Math.ceil(snapshot.bathBuff.timeLeft) }}s</b>
       </div>
     </aside>
 
@@ -146,6 +159,15 @@ progress::-webkit-progress-value { background: var(--amber); }
 .funds { margin-top: 10px; font-size: 13px; }
 .funds progress { width: 64px; }
 .done { border-left: 1px solid #fff7e36b; padding-left: 12px; margin-left: 4px; }
+.bath-progress { margin-top: 8px; border: 1px solid #4be2d866; }
+.bath-progress progress::-webkit-progress-value { background: #4be2d8; }
+.buff-pill {
+  margin-top: 8px;
+  justify-content: flex-end;
+  font-size: 12.5px;
+  color: #7ef7b4;
+}
+.buff-pill svg { color: #ffcf6c; }
 .position { left: var(--gap); bottom: var(--gap); display: flex; gap: 16px; align-items: flex-end; }
 .place { display: grid; gap: 3px; margin-bottom: 8px; letter-spacing: .06em; }
 .place span { font-size: .9em; color: var(--amber-bright); }

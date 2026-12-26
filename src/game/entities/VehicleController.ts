@@ -8,6 +8,7 @@ import {
   packCollisionGroups,
 } from '../physics/CollisionGroups';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
+import { createVehicleContactShadow } from '../world/ContactShadows';
 
 export interface VehiclePreset {
   id: string;
@@ -61,6 +62,181 @@ export const VEHICLE_PRESETS: Record<'taxi' | 'van', VehiclePreset> = {
   },
 };
 
+/**
+ * Generates a high-resolution Chinese blue license plate CanvasTexture.
+ */
+function createLicensePlateTexture(plateText: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 80;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0, '#1458c2');
+  grad.addColorStop(0.55, '#0b3f96');
+  grad.addColorStop(1, '#072c6b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle dark outer edge + crisp white inner border
+  ctx.strokeStyle = '#041a42';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+
+  ctx.strokeStyle = '#f2f7ff';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(7, 7, canvas.width - 14, canvas.height - 14);
+
+  // Four plate mounting rivets
+  ctx.fillStyle = '#dce8f8';
+  for (const [rx, ry] of [
+    [62, 13],
+    [194, 13],
+    [62, 67],
+    [194, 67],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Bold license plate characters
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = 'rgba(0, 12, 36, 0.55)';
+  ctx.shadowBlur = 2;
+  ctx.shadowOffsetY = 1;
+  ctx.font = 'bold 40px "Microsoft YaHei", "SimHei", "PingFang SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(plateText, canvas.width * 0.5, canvas.height * 0.52);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Generates a crisp taxi roof lightbox CanvasTexture ('鹤岗出租 · TAXI').
+ */
+function createTaxiRoofSignTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 80;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0, '#f7e5b2');
+  grad.addColorStop(1, '#e8c26b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = '#9c1d18';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+
+  ctx.fillStyle = '#9c1d18';
+  ctx.font = 'bold 34px "Microsoft YaHei", "PingFang SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('鹤岗出租 TAXI', canvas.width * 0.5, canvas.height * 0.52);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Inspects vertex positions and UV coordinates of a plate mesh and flips UVs
+ * horizontally or vertically as needed so text always reads upright and
+ * left-to-right from a viewer facing along `facingSignZ` (+1 front, -1 rear).
+ */
+export function ensurePlateReadable(mesh: THREE.Mesh, facingSignZ: 1 | -1): void {
+  const geometry = mesh.geometry as THREE.BufferGeometry;
+  const posAttr = geometry.getAttribute('position');
+  const uvAttr = geometry.getAttribute('uv');
+  if (!posAttr || !uvAttr || posAttr.count === 0) return;
+
+  const firstMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const mapTex = (firstMat as THREE.MeshStandardMaterial | undefined)?.map;
+  const textureFlipY = mapTex ? mapTex.flipY : true;
+
+  let meanRight = 0;
+  let meanY = 0;
+  let meanU = 0;
+  let meanV = 0;
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const sx = posAttr.getX(i) * facingSignZ;
+    const y = posAttr.getY(i);
+    const u = uvAttr.getX(i);
+    const v = uvAttr.getY(i);
+    meanRight += sx;
+    meanY += y;
+    meanU += u;
+    meanV += v;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+
+  meanRight /= posAttr.count;
+  meanY /= posAttr.count;
+  meanU /= posAttr.count;
+  meanV /= posAttr.count;
+
+  let covRightU = 0;
+  let covYV = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    const sx = posAttr.getX(i) * facingSignZ - meanRight;
+    const y = posAttr.getY(i) - meanY;
+    covRightU += sx * (uvAttr.getX(i) - meanU);
+    covYV += y * (uvAttr.getY(i) - meanV);
+  }
+
+  const flipU = covRightU < 0;
+  const flipV = textureFlipY ? covYV < 0 : covYV > 0;
+  if (!flipU && !flipV) return;
+
+  const uSum = minU >= -0.02 && maxU <= 1.02 && Math.abs(minU + maxU - 1) < 0.08 ? 1.0 : minU + maxU;
+  const vSum = minV >= -0.02 && maxV <= 1.02 && Math.abs(minV + maxV - 1) < 0.08 ? 1.0 : minV + maxV;
+
+  for (let i = 0; i < uvAttr.count; i++) {
+    if (flipU) uvAttr.setX(i, uSum - uvAttr.getX(i));
+    if (flipV) uvAttr.setY(i, vSum - uvAttr.getY(i));
+  }
+  uvAttr.needsUpdate = true;
+}
+
+/**
+ * Upgrades a source paint material into a GTA-style clearcoat MeshPhysicalMaterial.
+ */
+function upgradeCarPaintMaterial(source: THREE.Material): THREE.MeshPhysicalMaterial {
+  const std = source as THREE.MeshStandardMaterial;
+  return new THREE.MeshPhysicalMaterial({
+    name: std.name,
+    color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
+    map: std.map ?? null,
+    normalMap: std.normalMap ?? null,
+    roughnessMap: std.roughnessMap ?? null,
+    metalnessMap: std.metalnessMap ?? null,
+    aoMap: std.aoMap ?? null,
+    roughness: 0.22,
+    metalness: 0.32,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.45,
+  });
+}
+
 export class VehicleController {
   public readonly id: string;
   public readonly name: string;
@@ -80,9 +256,13 @@ export class VehicleController {
   private wheelConnectionY: number[] = [];
   private brakeLightMats: THREE.MeshStandardMaterial[] = [];
   private headLightMats: THREE.MeshStandardMaterial[] = [];
-  private paint: THREE.MeshStandardMaterial | null = null;
+  private paint: THREE.MeshPhysicalMaterial | null = null;
+  private plateMat: THREE.MeshStandardMaterial | null = null;
   private taxiSignMat: THREE.MeshStandardMaterial | null = null;
   private spotLights: THREE.SpotLight[] = [];
+  private contactShadow: THREE.Mesh;
+  private contactShadowPivot = new THREE.Group();
+  private disposables: Array<{ dispose: () => void }> = [];
   private currentSteer = 0;
   private isDriven = false;
 
@@ -181,10 +361,33 @@ export class VehicleController {
     // Attach open-source Blender vehicle body mesh aligned flush to wheel arches
     const bodyModel = assets.cloneStatic(preset.kind === 'taxi' ? assets.taxi : assets.van);
     bodyModel.position.y = connY - preset.suspensionRest * 0.80 - axleY;
-    if (preset.kind === 'taxi') this.alignPaint(bodyModel);
+    if (preset.kind === 'taxi') {
+      this.alignPaint(bodyModel);
+    }
+
+    const plateTex = createLicensePlateTexture(preset.kind === 'taxi' ? '黑H·88612' : '黑H·62351');
+    this.disposables.push(plateTex);
+    this.plateMat = new THREE.MeshStandardMaterial({
+      map: plateTex,
+      emissiveMap: plateTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.12,
+      roughness: 0.3,
+      metalness: 0.15,
+      side: THREE.DoubleSide,
+    });
+    this.disposables.push(this.plateMat);
+
     bodyModel.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (!m.isMesh) return;
+      m.castShadow = true;
+      m.receiveShadow = true;
+
+      const matName = Array.isArray(m.material)
+        ? m.material.map((item) => item.name).join(',')
+        : m.material.name;
+
       if (m.name.includes('Headlights')) {
         const cloned = (m.material as THREE.MeshStandardMaterial).clone();
         m.material = cloned;
@@ -194,11 +397,53 @@ export class VehicleController {
         m.material = cloned;
         this.brakeLightMats.push(cloned);
       } else if (m.name.includes('TaxiSign')) {
-        m.material = (m.material as THREE.MeshStandardMaterial).clone();
-        this.taxiSignMat = m.material as THREE.MeshStandardMaterial;
+        // Hide source TaxiSignMesh (mirrored UV/high white bloom) and replace with crisp dual-sided lightbox
+        m.visible = false;
+      } else if (
+        preset.kind === 'taxi' &&
+        (m.name.toLowerCase().includes('chepai') || matName.includes('HegangPlateMat'))
+      ) {
+        // Clone shared geometry before fixing UVs so cached asset geometry stays untouched.
+        m.geometry = m.geometry.clone();
+        this.disposables.push(m.geometry);
+        m.material = this.plateMat!;
+        m.geometry.computeBoundingBox();
+        const centerZ = m.geometry.boundingBox
+          ? (m.geometry.boundingBox.min.z + m.geometry.boundingBox.max.z) * 0.5
+          : 0;
+        ensurePlateReadable(m, centerZ < 0 ? -1 : 1);
+      } else if (preset.kind === 'van') {
+        if (Array.isArray(m.material)) {
+          m.material = m.material.map((mat) => {
+            if (mat.name === 'AO_CarPaint') {
+              const upgraded = upgradeCarPaintMaterial(mat);
+              this.disposables.push(upgraded);
+              return upgraded;
+            }
+            return mat;
+          });
+        } else if (m.material.name === 'AO_CarPaint') {
+          const upgraded = upgradeCarPaintMaterial(m.material);
+          this.disposables.push(upgraded);
+          m.material = upgraded;
+        }
       }
     });
+
+    if (preset.kind === 'taxi') {
+      this.attachTaxiRoofSign(bodyModel);
+    }
+
+    if (preset.kind === 'van') {
+      this.attachVanPlates(bodyModel);
+    }
+
     this.group.add(bodyModel);
+
+    // Grounded contact shadow kept flat at road height under the vehicle footprint
+    this.contactShadow = createVehicleContactShadow(carWidth * 1.15, carLength * 1.08);
+    this.contactShadowPivot.add(this.contactShadow);
+    scene.add(this.contactShadowPivot);
 
     // 夜间车灯随车身转向，照亮前方路面。
     for (const sx of [-0.62, 0.62]) {
@@ -220,7 +465,15 @@ export class VehicleController {
       if (wc.x < 0) {
         flipGroup.rotation.y = Math.PI;
       }
-      flipGroup.add(assets.cloneStatic(wheelAsset));
+      const wheelModel = assets.cloneStatic(wheelAsset);
+      wheelModel.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
+      });
+      flipGroup.add(wheelModel);
       spinGroup.add(flipGroup);
       pivot.add(spinGroup);
       this.group.add(pivot);
@@ -232,9 +485,95 @@ export class VehicleController {
     this.syncVisual(false);
   }
 
+  /** Mounts a clean, non-mirrored dual-sided Hegang Taxi roof lightbox. */
+  private attachTaxiRoofSign(bodyModel: THREE.Group): void {
+    const signTex = createTaxiRoofSignTexture();
+    const housingMat = new THREE.MeshStandardMaterial({
+      color: 0x22262c,
+      roughness: 0.45,
+      metalness: 0.35,
+    });
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      emissiveMap: signTex,
+      emissive: new THREE.Color(0xffdfa0),
+      emissiveIntensity: 0.08,
+      roughness: 0.35,
+      metalness: 0.05,
+    });
+    this.taxiSignMat = faceMat;
+    const boxGeo = new THREE.BoxGeometry(0.62, 0.16, 0.21);
+    const baseGeo = new THREE.BoxGeometry(0.66, 0.03, 0.24);
+    this.disposables.push(signTex, housingMat, boxGeo, baseGeo);
+
+    const signGroup = new THREE.Group();
+    signGroup.position.set(0, 1.37, 0.02);
+
+    const base = new THREE.Mesh(baseGeo, housingMat);
+    base.position.y = -0.075;
+    base.castShadow = true;
+
+    const signBox = new THREE.Mesh(boxGeo, [
+      housingMat,
+      housingMat,
+      housingMat,
+      housingMat,
+      faceMat,
+      faceMat,
+    ]);
+    signBox.castShadow = true;
+    signBox.receiveShadow = true;
+
+    signGroup.add(base, signBox);
+    bodyModel.add(signGroup);
+  }
+
+  /** Mounts crisp front and rear Chinese license plates onto the SUV bumpers. */
+  private attachVanPlates(bodyModel: THREE.Group): void {
+    if (!this.plateMat) return;
+    const frameGeo = new THREE.BoxGeometry(0.43, 0.145, 0.012);
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x161a20,
+      roughness: 0.45,
+      metalness: 0.4,
+    });
+    const faceGeo = new THREE.PlaneGeometry(0.41, 0.128);
+    this.disposables.push(frameGeo, frameMat, faceGeo);
+
+    const mounts: Array<{ z: number; rotY: number }> = [
+      { z: 2.216, rotY: 0 },
+      { z: -2.226, rotY: Math.PI },
+    ];
+
+    for (const mount of mounts) {
+      const plateGroup = new THREE.Group();
+      plateGroup.position.set(0, 0.54, mount.z);
+      plateGroup.rotation.y = mount.rotY;
+
+      const backing = new THREE.Mesh(frameGeo, frameMat);
+      backing.castShadow = true;
+      backing.receiveShadow = true;
+
+      const face = new THREE.Mesh(faceGeo, this.plateMat);
+      face.position.z = 0.007;
+      face.castShadow = true;
+      face.receiveShadow = true;
+      ensurePlateReadable(face, 1);
+
+      plateGroup.add(backing, face);
+      bodyModel.add(plateGroup);
+    }
+  }
+
   /** 按车体局部高度插值两色涂装，消除模型按三角面分色造成的锯齿。 */
   private alignPaint(model: THREE.Group): void {
-    const paint = new THREE.MeshStandardMaterial({ metalness: 0.28, roughness: 0.27 });
+    const paint = new THREE.MeshPhysicalMaterial({
+      metalness: 0.32,
+      roughness: 0.22,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.45,
+    });
     const colors = new Uint8Array([255, 170, 24, 255, 176, 26, 30, 255]);
     const map = new THREE.DataTexture(colors, 1, 2);
     map.colorSpace = THREE.SRGBColorSpace;
@@ -244,12 +583,14 @@ export class VehicleController {
     this.paint = paint;
     model.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || !['TaxiTopRed', 'TaxiBottomYellow'].includes(obj.material.name)) return;
-      const geometry = obj.geometry as THREE.BufferGeometry;
-      const vertices = geometry.getAttribute('position');
+      const clonedGeo = (obj.geometry as THREE.BufferGeometry).clone();
+      this.disposables.push(clonedGeo);
+      const vertices = clonedGeo.getAttribute('position');
       const uv = new Float32Array(vertices.count * 2);
       // 两种漆的交界位于模型轮轴上方约 23 厘米，过渡带宽约 1 厘米。
       for (let i = 0; i < vertices.count; i++) uv[i * 2 + 1] = 0.5 + (vertices.getY(i) - 0.54) * 50;
-      geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      clonedGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      obj.geometry = clonedGeo;
       obj.material = paint;
     });
   }
@@ -412,19 +753,26 @@ export class VehicleController {
     );
   }
 
-  /** 从物理状态更新车身、轮胎和昼夜灯光。 */
+  /** 从物理状态更新车身、轮胎、接触阴影和昼夜灯光。 */
   syncVisual(isNight: boolean): void {
     const t = this.chassisBody.translation();
     const r = this.chassisBody.rotation();
     this.group.position.set(t.x, t.y, t.z);
     this.group.quaternion.set(r.x, r.y, r.z, r.w);
 
+    // Keep contact shadow flat at road level directly under chassis X/Z and yaw
+    this.contactShadowPivot.position.set(t.x, 0.04, t.z);
+    this.contactShadowPivot.rotation.y = this.getForwardYaw();
+
     const headOn = isNight || this.isDriven;
     for (const hm of this.headLightMats) {
       hm.emissiveIntensity = isNight ? 2.6 : this.isDriven ? 1.2 : 0.35;
     }
     if (this.taxiSignMat) {
-      this.taxiSignMat.emissiveIntensity = isNight ? 2.2 : 0.7;
+      this.taxiSignMat.emissiveIntensity = isNight ? 0.85 : 0.08;
+    }
+    if (this.plateMat) {
+      this.plateMat.emissiveIntensity = isNight ? 0.38 : 0.12;
     }
     for (const s of this.spotLights) {
       s.intensity = isNight && this.isDriven ? 28 : headOn && isNight ? 10 : 0;
@@ -441,14 +789,22 @@ export class VehicleController {
     }
   }
 
-  /** 移除车辆刚体并释放独占的涂装和灯光材质。 */
+  /** 移除车辆刚体并释放独占的涂装、车牌、接触阴影和灯光材质。 */
   dispose(): void {
     this.physics.world.removeVehicleController(this.controller);
     this.physics.world.removeRigidBody(this.chassisBody);
+    this.contactShadowPivot.removeFromParent();
+    this.contactShadow.geometry.dispose();
+    if (Array.isArray(this.contactShadow.material)) {
+      for (const m of this.contactShadow.material) m.dispose();
+    } else {
+      this.contactShadow.material.dispose();
+    }
     for (const bm of this.brakeLightMats) bm.dispose();
     for (const hm of this.headLightMats) hm.dispose();
     this.taxiSignMat?.dispose();
     this.paint?.map?.dispose();
     this.paint?.dispose();
+    for (const d of this.disposables) d.dispose();
   }
 }

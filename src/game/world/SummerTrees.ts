@@ -212,23 +212,64 @@ function createLeafMaterial(
   );
 }
 
-/** Creates a nine-metre summer street tree with low-poly bark, tapered branch forks, and three layered leaf tones. */
+/** Creates a rich dark organic loam/mulch texture for tree soil pits. */
+function createTreeSoilTexture(track: ResourceTracker): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to create tree soil canvas');
+
+  const random = createSeededRandom(5519);
+  ctx.fillStyle = '#33261b';
+  ctx.fillRect(0, 0, 128, 128);
+
+  // Subtle dark granite curb frame along outer 6px edge of tree pit
+  ctx.strokeStyle = '#6e6c65';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, 118, 118);
+
+  for (let i = 0; i < 650; i++) {
+    const x = 10 + random() * 108;
+    const y = 10 + random() * 108;
+    const tone = random();
+    ctx.fillStyle = tone < 0.45 ? '#241a12' : tone < 0.8 ? '#423123' : '#53412f';
+    ctx.fillRect(x, y, 1.5 + random() * 2.5, 1.5 + random() * 2.5);
+  }
+
+  const texture = track(new THREE.CanvasTexture(canvas));
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+/** Creates a nine-metre summer street tree with low-poly bark, grounded soil pit, and three vibrant leaf tones. */
 export function createLeafyTreeAsset(track: ResourceTracker): THREE.Group {
   const tree = new THREE.Group();
   tree.name = 'summer-leafy-tree';
 
   const trunkMaterial = track(
-    new THREE.MeshStandardMaterial({ color: 0x5a4231, roughness: 0.93, metalness: 0.02 })
+    new THREE.MeshStandardMaterial({ color: 0x563e2d, roughness: 0.93, metalness: 0.02 })
   );
   const branchMaterial = track(
-    new THREE.MeshStandardMaterial({ color: 0x6b5038, roughness: 0.91, metalness: 0.01 })
+    new THREE.MeshStandardMaterial({ color: 0x694e36, roughness: 0.91, metalness: 0.01 })
+  );
+  const soilMaterial = track(
+    new THREE.MeshStandardMaterial({ map: createTreeSoilTexture(track), roughness: 0.96, metalness: 0.0 })
   );
 
+  // Ground every tree with a 1.8m x 1.8m dark soil/tree-pit square (top at y = 0.038)
+  const soilPit = new THREE.Mesh(track(new THREE.BoxGeometry(1.8, 0.16, 1.8)), soilMaterial);
+  soilPit.position.y = -0.042;
+  soilPit.receiveShadow = true;
+  tree.add(soilPit);
+
   const trunkSegments: CylinderSegment[] = [
-    { start: [0, -0.08, 0], end: [0.02, 4.7, 0.02], startRadius: 0.38, endRadius: 0.17, sides: 8 },
-    { start: [0, 0.12, 0], end: [-0.72, 0.26, 0.14], startRadius: 0.2, endRadius: 0.045, sides: 6 },
-    { start: [0, 0.12, 0], end: [0.54, 0.23, -0.58], startRadius: 0.19, endRadius: 0.045, sides: 6 },
-    { start: [0, 0.12, 0], end: [0.42, 0.22, 0.58], startRadius: 0.18, endRadius: 0.04, sides: 6 },
+    { start: [0, -0.22, 0], end: [0.02, 4.7, 0.02], startRadius: 0.42, endRadius: 0.17, sides: 8 },
+    { start: [0, 0.28, 0], end: [-0.66, -0.18, 0.14], startRadius: 0.21, endRadius: 0.075, sides: 6 },
+    { start: [0, 0.26, 0], end: [0.54, -0.18, -0.52], startRadius: 0.2, endRadius: 0.07, sides: 6 },
+    { start: [0, 0.26, 0], end: [0.42, -0.18, 0.56], startRadius: 0.19, endRadius: 0.068, sides: 6 },
+    { start: [0, 0.24, 0], end: [-0.46, -0.18, -0.48], startRadius: 0.18, endRadius: 0.065, sides: 6 },
   ];
   const branchSegments: CylinderSegment[] = [
     { start: [-0.02, 3.95, 0], end: [-1.78, 6.3, -0.16], startRadius: 0.19, endRadius: 0.065, sides: 7 },
@@ -247,13 +288,14 @@ export function createLeafyTreeAsset(track: ResourceTracker): THREE.Group {
   branches.castShadow = true;
   tree.add(trunk, branches);
 
-  const darkTexture = createLeafTexture(track, 1031, [45, 79, 47]);
-  const midTexture = createLeafTexture(track, 2047, [74, 108, 53]);
-  const lightTexture = createLeafTexture(track, 3181, [122, 145, 61]);
+  // Enriched multi-tone summer foliage palette: deep inner shadow -> vibrant leaf green -> sunlit highlights
+  const darkTexture = createLeafTexture(track, 1031, [34, 67, 36]);
+  const midTexture = createLeafTexture(track, 2047, [64, 114, 48]);
+  const lightTexture = createLeafTexture(track, 3181, [138, 174, 62]);
   const leafMaterials = [
-    createLeafMaterial(track, darkTexture, 0xffffff),
-    createLeafMaterial(track, midTexture, 0xffffff),
-    createLeafMaterial(track, lightTexture, 0xffffff),
+    createLeafMaterial(track, darkTexture, 0xe8f2e4),
+    createLeafMaterial(track, midTexture, 0xf6fbf0),
+    createLeafMaterial(track, lightTexture, 0xfffce8),
   ];
   for (let layer = 0; layer < 3; layer++) {
     const leaves = new THREE.Mesh(createLeafCardGeometry(track, layer), leafMaterials[layer]);

@@ -1,9 +1,10 @@
-import type { GameSnapshot, ToastMessage } from './types';
+import type { BathServiceKind, GameSnapshot, ToastMessage } from './types';
 
 export interface EngineEvents {
   snapshot: GameSnapshot;
   toast: ToastMessage;
   agencyModal: { open: boolean };
+  bathhouseModal: { open: boolean };
 }
 
 export interface UiCommands {
@@ -13,6 +14,9 @@ export interface UiCommands {
   cycleTime: void;
   setRenderScale: number;
   buyHouse: string;
+  startBathService: BathServiceKind;
+  stopBathing: void;
+  startBathQuest: string;
   startMission: void;
   cancelMission: void;
   saveGame: void;

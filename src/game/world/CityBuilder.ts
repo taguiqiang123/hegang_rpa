@@ -13,18 +13,28 @@ import {
 import { addFlowerBorders, createLampGlow, createStorefronts } from './StreetDetails';
 import { createLeafyTreeAsset } from './SummerTrees';
 import { createSignTexture } from './ProceduralTextures';
+import { createEnhancedRoadMaterials, upgradeLoadedAssetMaterials } from './MaterialUpgrader';
+import { createHorizonBackdrop, type HorizonBackdropHandle } from './HorizonBackdrop';
+import { buildUrbanClutter } from './UrbanClutter';
+import { createBathhouseComplex, type BathhouseBuildResult } from './BathhouseComplex';
+import { createCornerBlock } from './CornerBlock';
+import { createHealthBlock } from './HealthBlock';
 
 export interface CityNightControls {
   lampBulbMat: THREE.MeshStandardMaterial;
   lampGlow: THREE.MeshBasicMaterial;
   signMats: THREE.MeshStandardMaterial[];
+  nightWindowMats: THREE.MeshStandardMaterial[];
+  updateWetness: (nightFactor: number) => void;
+  horizon: HorizonBackdropHandle;
 }
 
 export interface CityBuildResult {
   group: THREE.Group;
   nightControls: CityNightControls;
+  bathhouse: BathhouseBuildResult;
   trafficLights: Array<{ x: number; z: number; nsMat: THREE.MeshBasicMaterial; ewMat: THREE.MeshBasicMaterial }>;
-  updateEffects: (dt: number) => void;
+  updateEffects: (dt: number, playerX: number, playerZ: number, nightFactor: number) => void;
   dispose: () => void;
 }
 
@@ -385,10 +395,10 @@ function createGlobeMonument(
   globeTexture.anisotropy = 8;
   const blueMaterial = track(
     new THREE.MeshStandardMaterial({
-      map: globeTexture, emissiveMap: globeTexture, emissive: 0xb0cff4, roughness: 0.48, metalness: 0.12,
+      map: globeTexture, emissiveMap: globeTexture, emissive: 0x90b4dc, roughness: 0.34, metalness: 0.28,
     })
   );
-  const gridMaterial = track(new THREE.LineBasicMaterial({ color: 0xf4bf60 }));
+  const gridMaterial = track(new THREE.MeshStandardMaterial({ color: 0xf0be54, metalness: 0.8, roughness: 0.24 }));
   const support = new THREE.Mesh(track(new THREE.CylinderGeometry(1.35, 2.8, 3.2, 48)), supportMaterial);
   support.position.y = 1.6;
   const plaque = track(createSignTexture('新 世 纪 广 场', '#613c29', '#ffe096'));
@@ -420,40 +430,25 @@ function createGlobeMonument(
   globe.receiveShadow = true;
   monument.add(globe);
 
-  /** Adds one thin spherical latitude or longitude curve to the globe grid. */
-  const addArc = (points: THREE.Vector3[]): void => {
-    const geometry = track(new THREE.BufferGeometry().setFromPoints(points));
-    const arc = new THREE.Line(geometry, gridMaterial);
-    arc.position.y = globeCenterY;
-    monument.add(arc);
-  };
-
+  // 3D metallic brass latitude & longitude rings replace 1px wireframe lines for solid PBR reflections & shadows.
   for (const latitude of [-60, -40, -20, 0, 20, 40, 60]) {
     const angle = THREE.MathUtils.degToRad(latitude);
-    const ringRadius = globeRadius * Math.cos(angle);
+    const ringRadius = globeRadius * Math.cos(angle) * 1.006;
     const y = globeRadius * Math.sin(angle);
-    const points: THREE.Vector3[] = [];
-    for (let step = 0; step <= 96; step++) {
-      const around = (step / 96) * Math.PI * 2;
-      points.push(new THREE.Vector3(Math.cos(around) * ringRadius * 1.003, y * 1.003, Math.sin(around) * ringRadius * 1.003));
-    }
-    addArc(points);
+    const ring = new THREE.Mesh(track(new THREE.TorusGeometry(ringRadius, 0.042, 8, 56)), gridMaterial);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = globeCenterY + y;
+    ring.castShadow = true;
+    monument.add(ring);
   }
 
+  const meridianGeo = track(new THREE.TorusGeometry(globeRadius * 1.008, 0.04, 8, 56));
   for (let longitude = 0; longitude < 8; longitude++) {
-    const rotation = (longitude / 8) * Math.PI;
-    const points: THREE.Vector3[] = [];
-    for (let step = 0; step <= 64; step++) {
-      const vertical = -Math.PI / 2 + (step / 64) * Math.PI;
-      points.push(
-        new THREE.Vector3(
-          Math.cos(vertical) * Math.cos(rotation) * globeRadius * 1.003,
-          Math.sin(vertical) * globeRadius * 1.003,
-          Math.cos(vertical) * Math.sin(rotation) * globeRadius * 1.003
-        )
-      );
-    }
-    addArc(points);
+    const meridian = new THREE.Mesh(meridianGeo, gridMaterial);
+    meridian.position.y = globeCenterY;
+    meridian.rotation.y = (longitude / 8) * Math.PI;
+    meridian.castShadow = true;
+    monument.add(meridian);
   }
 
   return monument;
@@ -528,6 +523,10 @@ export function buildHegangCity(physics: PhysicsWorld, assets: GameAssets): City
     return item;
   };
 
+  // Upgrade GLB building/character materials (interior-depth reflective windows, night glow, summer roofs, realistic hair/fabric)
+  const matUpgrade = track(upgradeLoadedAssetMaterials(assets));
+  const nightWindowMats = matUpgrade.nightWindowMats;
+
   const summerGrassMap = track(createSummerGrassTexture());
   const gardenGrass = track(summerGrassMap.clone());
   gardenGrass.repeat.set(1, 1);
@@ -540,8 +539,8 @@ export function buildHegangCity(physics: PhysicsWorld, assets: GameAssets): City
   const groundMat = track(
     new THREE.MeshStandardMaterial({
       map: summerGrassMap,
-      color: 0xa3a487,
-      roughness: 0.9,
+      color: 0x747c55,
+      roughness: 0.92,
       metalness: 0,
     })
   );
@@ -565,7 +564,7 @@ export function buildHegangCity(physics: PhysicsWorld, assets: GameAssets): City
     [-WORLD_HALF_SIZE - 2, 0, 2, WORLD_HALF_SIZE + 5],
     [WORLD_HALF_SIZE + 2, 0, 2, WORLD_HALF_SIZE + 5],
   ];
-  const wallMat = track(new THREE.MeshStandardMaterial({ color: 0x748292, roughness: 0.85 }));
+  const wallMat = track(new THREE.MeshStandardMaterial({ color: 0x5c6670, roughness: 0.88 }));
   for (const [wx, wz, hx, hz] of wallDefs) {
     world.createCollider(
       rapier.ColliderDesc.cuboid(hx, 3, hz).setTranslation(wx, 1.5, wz).setCollisionGroups(buildingGroup),
@@ -577,23 +576,9 @@ export function buildHegangCity(physics: PhysicsWorld, assets: GameAssets): City
     group.add(mesh);
   }
 
-  // 2. Dry Hegang asphalt roads and brick sidewalks
-  const roadMat = track(new THREE.MeshStandardMaterial({
-    color: 0x969ca1,
-    map: textures.asphaltDiffuse,
-    normalMap: textures.asphaltNormal,
-    normalScale: new THREE.Vector2(0.37, 0.37),
-    roughnessMap: textures.asphaltRough,
-    roughness: 0.94,
-  }));
-  const sidewalkMat = track(new THREE.MeshStandardMaterial({
-    map: textures.sidewalkDiffuse,
-    normalMap: textures.sidewalkNormal,
-    normalScale: new THREE.Vector2(0.6, 0.6),
-    roughnessMap: textures.sidewalkRough,
-    color: new THREE.Color(2.0, 2.12, 2.24),
-    roughness: 0.94,
-  }));
+  // 2. Enhanced wet-patched urban asphalt roads and weathered brick sidewalks
+  const enhancedRoads = track(createEnhancedRoadMaterials(textures));
+  const { roadMat, sidewalkMat } = enhancedRoads;
 
   /** 按真实边长平铺纹理，长街和短街使用相同大小的路砖和沥青颗粒。 */
   const tileSurface = (geometry: THREE.BufferGeometry, width: number, length: number): void => {
@@ -1163,20 +1148,58 @@ export function buildHegangCity(physics: PhysicsWorld, assets: GameAssets): City
   }
 
   for (const lm of LANDMARKS) {
-    if (lm.type === 'agency' || lm.type === 'station') {
-      const col = lm.type === 'agency' ? 0xffd147 : 0x44d2ff;
+    if (lm.type === 'agency' || lm.type === 'station' || lm.type === 'bathhouse') {
+      const col = lm.type === 'agency' ? 0xffd147 : lm.type === 'bathhouse' ? 0x4be2d8 : 0x44d2ff;
       const ring = new THREE.Mesh(
         track(new THREE.RingGeometry(2.6, 3.3, 32)),
-        track(new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }))
+        track(new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.72 }))
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(lm.pickupX, 0.05, lm.pickupZ);
+      ring.position.set(lm.pickupX, 0.055, lm.pickupZ);
       group.add(ring);
     }
   }
 
-  /** Keeps the summer streets free of winter steam and snow effects. */
-  const updateEffects = (_dt: number): void => {};
+  // 5. High-detail custom architectural blocks (CornerBlock at 40,120 & HealthBlock at -120,20)
+  const cornerBlock = createCornerBlock(track);
+  cornerBlock.position.set(40, 0, 120);
+  group.add(cornerBlock);
+  world.createCollider(
+    rapier.ColliderDesc.cuboid(18, 10.5, 26).setTranslation(40, 10, 120).setCollisionGroups(buildingGroup),
+    groundBody
+  );
+
+  const healthBlock = createHealthBlock(track);
+  healthBlock.position.set(-120, 0, 20);
+  healthBlock.rotation.y = Math.PI;
+  group.add(healthBlock);
+  world.createCollider(
+    rapier.ColliderDesc.cuboid(19, 9.5, 7.2).setTranslation(-120, 9, 20).setCollisionGroups(buildingGroup),
+    groundBody
+  );
+
+  // 6. Custom interactive 3D Xilong Public Bathhouse (禧龙大众浴池 · 洗浴汗蒸)
+  const bathhouse = track(createBathhouseComplex(physics, assets, track));
+  group.add(bathhouse.group);
+  signMats.push(...bathhouse.signMats);
+
+  // 7. Distant Xiaoxing'anling mountain horizon, Hegang skyline, and thermal power plant
+  const horizon = track(createHorizonBackdrop());
+  group.add(horizon.group);
+
+  // 8. Urban clutter: courtyard concrete aprons, overhead utility lines, parked vehicles, shrubs, and dynamic streetlamp PointLights
+  const urbanClutter = track(
+    buildUrbanClutter(physics, group, assets, track, {
+      skipCourtyardBlocks: new Set(['-40,40', '40,120']),
+    })
+  );
+
+  let effectsTime = 0;
+  const updateEffects = (dt: number, playerX: number, playerZ: number, nightFactor: number): void => {
+    effectsTime += dt;
+    bathhouse.update(dt, effectsTime, nightFactor);
+    urbanClutter.update(dt, playerX, playerZ, nightFactor);
+  };
 
   return {
     group,
@@ -1184,7 +1207,11 @@ export function buildHegangCity(physics: PhysicsWorld, assets: GameAssets): City
       lampBulbMat,
       lampGlow,
       signMats,
+      nightWindowMats,
+      updateWetness: enhancedRoads.updateWetness,
+      horizon,
     },
+    bathhouse,
     trafficLights,
     updateEffects,
     /** Releases generated geometry, materials, and textures owned by the city build. */

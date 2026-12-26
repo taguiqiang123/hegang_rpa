@@ -8,6 +8,9 @@ export class AudioManager {
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private bathGain: GainNode | null = null;
+  private bathSource: AudioBufferSourceNode | null = null;
+  private bathActive = false;
 
   unlock(): void {
     if (!this.ctx) {
@@ -116,7 +119,7 @@ export class AudioManager {
     }
   }
 
-  playChime(kind: 'start' | 'cash' | 'house'): void {
+  playChime(kind: 'start' | 'cash' | 'house' | 'bath'): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
     const notes =
@@ -124,7 +127,9 @@ export class AudioManager {
         ? [523.25, 659.25]
         : kind === 'cash'
           ? [587.33, 783.99, 1046.5]
-          : [523.25, 659.25, 783.99, 1046.5, 1318.5];
+          : kind === 'bath'
+            ? [440, 554.37, 659.25, 880]
+            : [523.25, 659.25, 783.99, 1046.5, 1318.5];
 
     notes.forEach((freq, idx) => {
       if (!this.ctx || !this.masterGain) return;
@@ -142,7 +147,56 @@ export class AudioManager {
     });
   }
 
+  /** 开关浴池舒缓水声/蒸汽白噪音。 */
+  setBathAmbient(active: boolean): void {
+    if (this.bathActive === active) return;
+    this.bathActive = active;
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    if (active && !this.bathSource) {
+      const sampleRate = this.ctx.sampleRate;
+      const len = sampleRate * 2;
+      const buf = this.ctx.createBuffer(1, len, sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.04 * white) / 1.04;
+        data[i] = last * 3.2;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 460;
+      filter.Q.value = 0.7;
+
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      src.start();
+      this.bathSource = src;
+      this.bathGain = gain;
+    }
+
+    if (this.bathGain) {
+      this.bathGain.gain.setTargetAtTime(active && !this.muted ? 0.16 : 0, now, 0.35);
+    }
+  }
+
   dispose(): void {
+    try {
+      this.bathSource?.stop();
+    } catch {
+      // ignore
+    }
+    this.bathSource = null;
+    this.bathGain = null;
     void this.ctx?.close();
     this.ctx = null;
   }

@@ -19,7 +19,7 @@ export class ThirdPersonCamera {
   /** 按可视区域宽高比创建跟随镜头。 */
   constructor(physics: PhysicsWorld, aspect: number) {
     this.physics = physics;
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.2, 420);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.2, 960);
   }
 
   /** 传送或首次对焦时跳过上一位置的平滑插值。 */
@@ -50,17 +50,21 @@ export class ThirdPersonCamera {
     isDriving: boolean,
     speedKmh: number,
     excludeBody?: RAPIER.RigidBody,
-    vehicleYaw?: number
+    vehicleYaw?: number,
+    isBathing = false
   ): void {
     // 停车可自由观察。起步和转弯后沿最短弧回到车尾，手动转向始终优先。
     this.freeLookTime = Math.max(0, this.freeLookTime - dt);
-    if (isDriving && vehicleYaw !== undefined && speedKmh > 3 && !this.freeLookTime) {
+    if (isBathing && !this.freeLookTime) {
+      this.yaw += dt * 0.18;
+      this.pitch = THREE.MathUtils.lerp(this.pitch, 0.28, 1 - Math.exp(-dt * 2.5));
+    } else if (isDriving && vehicleYaw !== undefined && speedKmh > 3 && !this.freeLookTime) {
       const delta = vehicleYaw + Math.PI - this.yaw;
       this.yaw += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 3.4));
       this.pitch = THREE.MathUtils.lerp(this.pitch, 0.19, 1 - Math.exp(-dt * 2.2));
     }
     const smooth = 1 - Math.exp(-dt * (isDriving ? 11 : 14));
-    const targetY = targetCenter.y + (isDriving ? 1.15 : 0.85);
+    const targetY = targetCenter.y + (isDriving ? 1.15 : isBathing ? 0.55 : 0.85);
 
     if (this.currentTarget.lengthSq() === 0) {
       this.currentTarget.set(targetCenter.x, targetY, targetCenter.z);
@@ -70,7 +74,7 @@ export class ThirdPersonCamera {
       this.currentTarget.z = THREE.MathUtils.lerp(this.currentTarget.z, targetCenter.z, smooth);
     }
 
-    const baseDist = (isDriving ? 6.8 : 4.1) + this.distanceOffset + (isDriving ? Math.min(2.2, speedKmh * 0.022) : 0);
+    const baseDist = (isDriving ? 6.8 : isBathing ? 3.5 : 4.1) + this.distanceOffset + (isDriving ? Math.min(2.2, speedKmh * 0.022) : 0);
     const cosP = Math.cos(this.pitch);
     const sinP = Math.sin(this.pitch);
     const sinY = Math.sin(this.yaw);
