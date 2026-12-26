@@ -1,0 +1,42 @@
+{
+  "taxi": {
+    "width": 1.889,
+    "length": 4.278,
+    "height": 1.326,
+    "wheelX": 0.712,
+    "wheelZFront": 1.244,
+    "wheelZRear": -1.244,
+    "wheelRadius": 0.307,
+    "axleY": 0.307
+  },
+  "traffic_modern": {
+    "width": 1.889,
+    "length": 4.278,
+    "height": 1.206,
+    "wheelX": 0.712,
+    "wheelZFront": 1.244,
+    "wheelZRear": -1.244,
+    "wheelRadius": 0.307,
+    "axleY": 0.307
+  },
+  "van": {
+    "width": 1.962,
+    "length": 4.417,
+    "height": 1.62,
+    "wheelX": 0.757,
+    "wheelZFront": 1.327,
+    "wheelZRear": -1.327,
+    "wheelRadius": 0.36,
+    "axleY": 0.36
+  },
+  "traffic_sedan": {
+    "width": 1.796,
+    "length": 4.493,
+    "height": 1.247,
+    "wheelX": 0.718,
+    "wheelZFront": 1.334,
+    "wheelZRear": -1.334,
+    "wheelRadius": 0.321,
+    "axleY": 0.321
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "bld_hg_bank": {
+    "width": 22.3,
+    "depth": 14.35,
+    "height": 25.3
+  },
+  "bld_hg_hospital": {
+    "width": 24.2,
+    "depth": 13.85,
+    "height": 26.2
+  },
+  "bld_hg_blue_hotel": {
+    "width": 18.65,
+    "depth": 14.15,
+    "height": 20.61
+  },
+  "bld_hg_curtain": {
+    "width": 21.2,
+    "depth": 13.11,
+    "height": 22.55
+  },
+  "bld_hg_cupola": {
+    "width": 17.45,
+    "depth": 13.2,
+    "height": 25.15
+  },
+  "bld_hg_shop_row": {
+    "width": 20.3,
+    "depth": 12.89,
+    "height": 9.61
+  },
+  "bld_hg_old_brick": {
+    "width": 19.2,
+    "depth": 14.09,
+    "height": 18.85
+  },
+  "bld_hg_heating": {
+    "width": 18.74,
+    "depth": 13.06,
+    "height": 20.1
+  }
+}

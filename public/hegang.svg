@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 与标题共用的三道倾斜印记。 -->
+  <rect width="32" height="32" rx="6" fill="#0c151d"/>
+  <path d="M4 24 10 8h4L8 24Zm7 0 6-16h4l-6 16Zm7 0 6-16h4l-6 16Z" fill="#ffc044"/>
+</svg>
